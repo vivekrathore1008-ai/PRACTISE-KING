@@ -406,6 +406,9 @@
                 <button type="button" onclick="setConfidenceTag('50-50')" data-ctag="50-50" class="ctag-btn px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-amber-500 transition">
                   ⚖️ 50-50 Elimination
                 </button>
+                <button type="button" onclick="setConfidenceTag('1-elim')" data-ctag="1-elim" class="ctag-btn px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-sky-500 transition">
+                  ✂️ 1 Option Eliminated
+                </button>
                 <button type="button" onclick="setConfidenceTag('guess')" data-ctag="guess" class="ctag-btn px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-purple-500 transition">
                   🎲 Wild Guess
                 </button>
@@ -648,7 +651,7 @@
 
         <div>
           <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Elimination & Guess Hit-Rate</h3>
-          <div id="scConfidenceBreakdown" class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs"></div>
+          <div id="scConfidenceBreakdown" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
         </div>
 
         <div>
@@ -4500,12 +4503,14 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
       });
 
       const currentTag = prog.confidence[qObj.id] || '';
+      const isTagLocked = (runnerMode === 'test' && prog.testSubmitted);
       document.querySelectorAll('.ctag-btn').forEach(btn => {
         const tag = btn.dataset.ctag;
+        btn.disabled = isTagLocked;
         if (tag === currentTag) {
-          btn.className = 'ctag-btn px-2.5 py-1 rounded-lg border border-tb-blue bg-sky-50 dark:bg-sky-950 text-xs font-bold text-tb-blue dark:text-sky-300 transition';
+          btn.className = 'ctag-btn px-2.5 py-1 rounded-lg border border-tb-blue bg-sky-50 dark:bg-sky-950 text-xs font-bold text-tb-blue dark:text-sky-300 transition' + (isTagLocked ? ' opacity-80 cursor-not-allowed' : '');
         } else {
-          btn.className = 'ctag-btn px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-tb-blue transition';
+          btn.className = 'ctag-btn px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-tb-blue transition' + (isTagLocked ? ' opacity-40 cursor-not-allowed' : '');
         }
       });
 
@@ -4611,6 +4616,9 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
       const visibleList = getVisibleRunnerQuestions();
       const { bankId, qObj } = visibleList[runnerIndex];
       const prog = ensureBankProgress(bankId);
+
+      // Lock confidence tags once a Mock Test is submitted so post-test stats stay authentic
+      if (runnerMode === 'test' && prog.testSubmitted) return;
 
       if (prog.confidence[qObj.id] === tag) {
         delete prog.confidence[qObj.id];
@@ -4888,9 +4896,10 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
 
       let right = 0, wrong = 0, skipped = 0;
       const confStats = {
-        sure: { right: 0, wrong: 0, label: '🎯 100% Sure' },
-        '50-50': { right: 0, wrong: 0, label: '⚖️ 50-50 Elim.' },
-        guess: { right: 0, wrong: 0, label: '🎲 Wild Guess' }
+        sure: { right: 0, wrong: 0, skipped: 0, label: '🎯 100% Sure' },
+        '50-50': { right: 0, wrong: 0, skipped: 0, label: '⚖️ 50-50 Elim.' },
+        '1-elim': { right: 0, wrong: 0, skipped: 0, label: '✂️ 1 Opt. Elim.' },
+        guess: { right: 0, wrong: 0, skipped: 0, label: '🎲 Wild Guess' }
       };
 
       const topicMap = {};
@@ -4909,6 +4918,7 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
 
         if (ans === undefined) {
           skipped++;
+          if (tag && confStats[tag]) confStats[tag].skipped++;
         } else if (ans === qObj.ans) {
           right++;
           topicMap[qObj.topic].right++;
@@ -4940,11 +4950,12 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
         const tot = st.right + st.wrong;
         const hitRate = tot > 0 ? Math.round((st.right / tot) * 100) : 0;
         const netTagMarks = (st.right * posM - st.wrong * negM).toFixed(1);
+        const skipText = st.skipped > 0 ? ` • ${st.skipped} Skip` : '';
         const card = document.createElement('div');
         card.className = 'p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700';
         card.innerHTML = `
           <div class="font-bold text-slate-800 dark:text-slate-200">${st.label}</div>
-          <div class="text-[11px] text-slate-500 mt-0.5">${st.right}R / ${st.wrong}W (${hitRate}%)</div>
+          <div class="text-[11px] text-slate-500 mt-0.5">${st.right}R / ${st.wrong}W (${hitRate}%)${skipText}</div>
           <div class="text-[11px] font-bold text-tb-blue dark:text-sky-400 mt-0.5">Net: ${netTagMarks > 0 ? '+' + netTagMarks : netTagMarks}</div>
         `;
         confEl.appendChild(card);
