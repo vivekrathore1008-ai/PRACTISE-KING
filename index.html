@@ -3603,6 +3603,7 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
       fontSize: 16,
       gdriveClientId: '',
       lastCloudSync: null,
+      updatedAt: 0,
       folders: [
         { id: 'folder_polity', name: 'Indian Polity & Governance', createdAt: 1700000000000 },
         { id: 'folder_mocks', name: 'Prelims Mock Test Series', createdAt: 1700000001000 }
@@ -3652,7 +3653,10 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
 
     // Debounced non-blocking persistence so UI never freezes on rapid clicks
     function persistStore(triggerCloud = true) {
-      if (triggerCloud) scheduleAutoSync();
+      if (triggerCloud) {
+        appStore.updatedAt = Date.now();
+        scheduleAutoSync();
+      }
       if (persistQueueTimer) clearTimeout(persistQueueTimer);
       persistQueueTimer = setTimeout(() => {
         dbSet('masterStore', appStore);
@@ -3682,6 +3686,7 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
         applyTheme();
         if (currentView === 'home') renderHome();
       }
+      trySilentGoogleReconnect();
     }
 
     // =========================================================================
@@ -3703,7 +3708,7 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
       } else {
         backBtn.classList.remove('hidden');
       }
-      window.scrollTo({ top: 0, behavior: 'auto' });
+      window.scrollTo(0, 0);
     }
 
     function goHome() {
@@ -4136,14 +4141,20 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
 
         const letterMap = { a: 0, b: 1, c: 2, d: 3, e: 4, f: 5 };
         const normalizedQuestions = parsed.questions.map((item, idx) => {
-          const opts = Array.isArray(item.options) && item.options.length > 0
-            ? item.options.map(o => String(o))
-            : ['Option A', 'Option B', 'Option C', 'Option D'];
+          let opts = ['Option A', 'Option B', 'Option C', 'Option D'];
+          if (Array.isArray(item.options) && item.options.length > 0) {
+            opts = item.options.map(o => String(o));
+          } else if (item.options && typeof item.options === 'object') {
+            const orderedKeys = ['A', 'B', 'C', 'D', 'E', 'F'].filter(k => item.options[k] !== undefined);
+            const keys = orderedKeys.length > 0 ? orderedKeys : Object.keys(item.options);
+            if (keys.length > 0) opts = keys.map(k => String(item.options[k]));
+          }
+          const rawAns = item.ans !== undefined ? item.ans : item.answer;
           let ansIdx = 0;
-          if (typeof item.ans === 'number' && item.ans >= 0 && item.ans < opts.length) {
-            ansIdx = item.ans;
-          } else if (typeof item.ans === 'string') {
-            const low = item.ans.trim().toLowerCase().replace(/[().]/g, '');
+          if (typeof rawAns === 'number' && rawAns >= 0 && rawAns < opts.length) {
+            ansIdx = rawAns;
+          } else if (typeof rawAns === 'string') {
+            const low = rawAns.trim().toLowerCase().replace(/[().]/g, '');
             if (letterMap[low] !== undefined && letterMap[low] < opts.length) {
               ansIdx = letterMap[low];
             } else {
@@ -4154,10 +4165,10 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
           return {
             id: item.id !== undefined ? item.id : idx + 1,
             topic: String(item.topic || 'General'),
-            q: String(item.q || ''),
+            q: String(item.q !== undefined ? item.q : (item.question || '')),
             options: opts,
             ans: ansIdx,
-            exp: String(item.exp || '')
+            exp: String(item.exp !== undefined ? item.exp : (item.explanation || ''))
           };
         });
 
@@ -4276,6 +4287,7 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
         prog.testSubmitted = false;
         persistStore();
         
+        if (!activeCustomTestConfig) syncCustomTestPreview();
         let pool = [...bank.questions];
         if (activeCustomTestConfig.shuffle) {
           pool.sort(() => Math.random() - 0.5);
@@ -4748,7 +4760,7 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
       if (target >= 0 && target < visibleList.length) {
         runnerIndex = target;
         renderRunnerQuestion();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        window.scrollTo(0, 0);
       }
     }
 
@@ -4756,7 +4768,7 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
       runnerIndex = idx;
       renderRunnerQuestion();
       toggleMobilePalette(false);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      window.scrollTo(0, 0);
     }
 
     function setPaletteFilter(filter) {
@@ -5169,13 +5181,19 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
     }
 
     // =========================================================================
-    // 12. BACKUP & GOOGLE DRIVE AUTO + MANUAL SYNCHRONIZATION
+    // 12. VERIFIED CROSS-DEVICE GOOGLE DRIVE SYNC & SMOOTH GOOGLE SIGN-IN
     // =========================================================================
+    const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+    const GDRIVE_BACKUP_FILENAME = 'practise_king_backup.json';
+    let gdriveFileId = null;
+    let isSyncingNow = false;
+
     function openBackupSyncModal() {
       document.getElementById('gdriveClientIdInput').value = appStore.gdriveClientId || '';
       if (appStore.lastCloudSync) {
-        document.getElementById('gdriveLastSyncText').textContent = 'Last cloud sync: ' + new Date(appStore.lastCloudSync).toLocaleString();
+        document.getElementById('gdriveLastSyncText').textContent = 'Last verified cloud sync: ' + new Date(appStore.lastCloudSync).toLocaleString();
       }
+      updateSyncPill(googleAccessToken ? 'synced' : 'idle');
       const modal = document.getElementById('backupSyncModal');
       modal.classList.remove('hidden');
       modal.classList.add('flex');
@@ -5190,14 +5208,18 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
     function buildBackupPayload() {
       return JSON.stringify({
         app: 'Practise_King_Backup',
-        version: 3,
+        version: 4,
+        updatedAt: appStore.updatedAt || Date.now(),
         exportedAt: Date.now(),
-        data: appStore
-      }, null, 2);
+        data: {
+          ...appStore,
+          updatedAt: appStore.updatedAt || Date.now()
+        }
+      });
     }
 
     async function shareBackupToDrive() {
-      const jsonStr = buildBackupPayload();
+      const jsonStr = JSON.stringify(JSON.parse(buildBackupPayload()), null, 2);
       const fileName = `PractiseKing_Backup_${new Date().toISOString().slice(0, 10)}.json`;
       const file = new File([jsonStr], fileName, { type: 'application/json' });
 
@@ -5218,7 +5240,7 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
     }
 
     function downloadLocalBackup() {
-      const jsonStr = buildBackupPayload();
+      const jsonStr = JSON.stringify(JSON.parse(buildBackupPayload()), null, 2);
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -5231,59 +5253,227 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
       showToast('Backup JSON downloaded!', 'success');
     }
 
+    function applyRestoredBackupData(incoming) {
+      appStore = {
+        ...appStore,
+        ...incoming,
+        gdriveClientId: appStore.gdriveClientId || incoming.gdriveClientId || '',
+        wrongVault: incoming.wrongVault || {},
+        important: incoming.important || {},
+        progress: incoming.progress || {},
+        folders: (Array.isArray(incoming.folders) && incoming.folders.length) ? incoming.folders : appStore.folders,
+        banks: { bank_polity_unit1: DEFAULT_UNIT1_BANK, ...(incoming.banks || {}) }
+      };
+      persistStore(false);
+      applyTheme();
+      if (currentView === 'folder' && activeFolderId) openFolder(activeFolderId);
+      else if (currentView === 'home') renderHome();
+    }
+
     async function restoreFromLocalBackupFile(event) {
       const file = event.target.files && event.target.files[0];
       if (!file) return;
       try {
-        const parsed = JSON.parse(await file.text());
+        const parsed = cleanAndParseJsonText(await file.text());
         const incoming = parsed.data || parsed;
         if (!incoming.folders || !incoming.banks) {
           showToast('Invalid backup file.', 'error');
           return;
         }
-        appStore = { ...appStore, ...incoming };
-        persistStore(false);
-        applyTheme();
+        applyRestoredBackupData(incoming);
         closeBackupSyncModal();
         goHome();
         showToast('All folders, banks & progress restored!', 'success');
       } catch (e) {
         showToast('Could not read backup file.', 'error');
       }
+      event.target.value = '';
     }
 
     function saveGDriveClientId() {
       const val = document.getElementById('gdriveClientIdInput').value.trim();
+      if (!val) {
+        showToast('Please paste a valid Google OAuth Client ID.', 'error');
+        return;
+      }
       appStore.gdriveClientId = val;
       persistStore(false);
-      showToast('Google OAuth Client ID saved.', 'success');
+      showToast('Google OAuth Client ID saved! Now tap "Sign in with Google".', 'success');
+    }
+
+    function initGoogleTokenClient(silent = false) {
+      const clientId = (appStore.gdriveClientId || document.getElementById('gdriveClientIdInput')?.value || '').trim();
+      if (!clientId) {
+        if (!silent) showToast('Paste your Google Web OAuth Client ID in Backup settings first.', 'error');
+        return null;
+      }
+      if (!window.google || !google.accounts || !google.accounts.oauth2) {
+        if (!silent) showToast('Google Sign-In library still loading or offline. Try again in a moment.', 'error');
+        return null;
+      }
+
+      tokenClient = google.accounts.oauth2.initTokenClient({
+        client_id: clientId,
+        scope: GDRIVE_SCOPE,
+        callback: async (tokenResponse) => {
+          if (!tokenResponse || tokenResponse.error || !tokenResponse.access_token) {
+            googleAccessToken = null;
+            updateSyncPill('idle');
+            if (!silent) showToast('Google Sign-In cancelled or popup blocked.', 'error');
+            return;
+          }
+          googleAccessToken = tokenResponse.access_token;
+          try { localStorage.setItem('pk_gdrive_connected', '1'); } catch (e) {}
+          updateSyncPill('syncing');
+          if (!silent) showToast('Signed in with Google! Reconciling cloud data...', 'success');
+          await smartReconcileWithDrive(!silent);
+        }
+      });
+      return tokenClient;
     }
 
     function connectGoogleDrive() {
-      const clientId = appStore.gdriveClientId || document.getElementById('gdriveClientIdInput').value.trim();
-      if (!clientId) {
-        showToast('Please paste your Google Web OAuth Client ID first.', 'error');
-        return;
+      const client = initGoogleTokenClient(false);
+      if (!client) return;
+      client.requestAccessToken({ prompt: 'select_account' });
+    }
+
+    function trySilentGoogleReconnect() {
+      let wasConnected = false;
+      try { wasConnected = localStorage.getItem('pk_gdrive_connected') === '1'; } catch (e) {}
+      if (!appStore.gdriveClientId || !wasConnected || !navigator.onLine) return;
+
+      const attempt = () => {
+        const client = initGoogleTokenClient(true);
+        if (client) {
+          client.requestAccessToken({ prompt: '' });
+        }
+      };
+      if (window.google && window.google.accounts && window.google.accounts.oauth2) {
+        attempt();
+      } else {
+        setTimeout(attempt, 1800);
       }
-      if (!window.google || !google.accounts || !google.accounts.oauth2) {
-        showToast('Google Sign-In library still loading or offline.', 'error');
-        return;
+    }
+
+    async function findCanonicalDriveFile() {
+      const q = encodeURIComponent(`name='${GDRIVE_BACKUP_FILENAME}' and 'appDataFolder' in parents and trashed=false`);
+      const res = await fetch(
+        `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc`,
+        { headers: { Authorization: `Bearer ${googleAccessToken}` } }
+      );
+      if (res.status === 401) {
+        googleAccessToken = null;
+        throw new Error('Google session expired. Tap "Sign in with Google" again.');
       }
-      tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: clientId,
-        scope: 'https://www.googleapis.com/auth/drive.appdata',
-        callback: async (tokenResponse) => {
-          if (tokenResponse && tokenResponse.access_token) {
-            googleAccessToken = tokenResponse.access_token;
-            document.getElementById('gdriveBadge').textContent = 'Signed In';
-            document.getElementById('gdriveBadge').className = 'px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-bold';
+      if (!res.ok) throw new Error(`Drive list failed (${res.status})`);
+      const data = await res.json();
+      if (data.files && data.files.length > 0) {
+        gdriveFileId = data.files[0].id;
+        return gdriveFileId;
+      }
+      return null;
+    }
+
+    async function downloadDriveFile(fileId) {
+      const res = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
+        { headers: { Authorization: `Bearer ${googleAccessToken}` } }
+      );
+      if (res.status === 401) {
+        googleAccessToken = null;
+        throw new Error('Google session expired. Tap "Sign in with Google" again.');
+      }
+      if (!res.ok) throw new Error(`Drive download failed (${res.status})`);
+      return await res.json();
+    }
+
+    async function uploadDriveFile(existingId) {
+      const jsonStr = buildBackupPayload();
+      if (existingId) {
+        const res = await fetch(
+          `https://www.googleapis.com/upload/drive/v3/files/${existingId}?uploadType=media&fields=id`,
+          {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${googleAccessToken}`,
+              'Content-Type': 'application/json'
+            },
+            body: jsonStr
+          }
+        );
+        if (res.status === 401) {
+          googleAccessToken = null;
+          throw new Error('Google session expired. Tap "Sign in with Google" again.');
+        }
+        if (!res.ok) throw new Error(`Drive update failed (${res.status})`);
+        const updated = await res.json();
+        if (!updated.id) throw new Error('Drive did not confirm file update.');
+        gdriveFileId = updated.id;
+      } else {
+        const metadata = { name: GDRIVE_BACKUP_FILENAME, parents: ['appDataFolder'] };
+        const boundary = '-------pk_sync_boundary_' + Date.now();
+        const body =
+          `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+          `--${boundary}\r\nContent-Type: application/json\r\n\r\n${jsonStr}\r\n` +
+          `--${boundary}--`;
+
+        const res = await fetch(
+          'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${googleAccessToken}`,
+              'Content-Type': `multipart/related; boundary=${boundary}`
+            },
+            body
+          }
+        );
+        if (res.status === 401) {
+          googleAccessToken = null;
+          throw new Error('Google session expired. Tap "Sign in with Google" again.');
+        }
+        if (!res.ok) throw new Error(`Drive upload failed (${res.status})`);
+        const created = await res.json();
+        if (!created.id) throw new Error('Drive did not confirm file creation.');
+        gdriveFileId = created.id;
+      }
+    }
+
+    async function smartReconcileWithDrive(notifyUser = false) {
+      if (!googleAccessToken || isSyncingNow) return;
+      isSyncingNow = true;
+      updateSyncPill('syncing');
+
+      try {
+        const fileId = await findCanonicalDriveFile();
+        if (fileId) {
+          const parsed = await downloadDriveFile(fileId);
+          const incoming = parsed.data || parsed;
+          const cloudTime = Number(parsed.updatedAt || incoming.updatedAt || incoming.lastCloudSync || 0);
+          const localTime = Number(appStore.updatedAt || 0);
+
+          if (incoming && incoming.folders && incoming.banks && cloudTime > localTime) {
+            applyRestoredBackupData(incoming);
+            appStore.lastCloudSync = Date.now();
+            await dbSet('masterStore', appStore);
             updateSyncPill('synced');
-            showToast('Signed in with Google! Auto-sync active.', 'success');
-            await manualGDrivePush();
+            if (notifyUser) showToast('Pulled latest progress & banks from Google Drive!', 'success');
+            return;
           }
         }
-      });
-      tokenClient.requestAccessToken({ prompt: 'consent' });
+
+        await uploadDriveFile(fileId);
+        appStore.lastCloudSync = Date.now();
+        await dbSet('masterStore', appStore);
+        updateSyncPill('synced');
+        if (notifyUser) showToast('Verified upload to Google Drive!', 'success');
+      } catch (e) {
+        updateSyncPill('error');
+        if (notifyUser) showToast(e.message, 'error');
+      } finally {
+        isSyncingNow = false;
+      }
     }
 
     function scheduleAutoSync() {
@@ -5292,100 +5482,96 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
       if (autoSyncTimeout) clearTimeout(autoSyncTimeout);
       autoSyncTimeout = setTimeout(() => {
         manualGDrivePush(true);
-      }, 15000);
+      }, 3000);
     }
 
     async function manualGDrivePush(silent = false) {
       if (!googleAccessToken) {
-        if (!silent) showToast('Tap "Sign in with Google" first.', 'info');
+        if (!silent) connectGoogleDrive();
         return;
       }
+      if (isSyncingNow) return;
+      isSyncingNow = true;
       try {
         updateSyncPill('syncing');
-        const searchRes = await fetch(
-          "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=name='practise_king_backup.json'",
-          { headers: { Authorization: `Bearer ${googleAccessToken}` } }
-        );
-        const searchData = await searchRes.json();
-        const existingFile = searchData.files && searchData.files[0];
-
-        const metadata = { name: 'practise_king_backup.json', parents: existingFile ? undefined : ['appDataFolder'] };
-        const boundary = '-------pk_sync_boundary';
-        const body =
-          `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
-          `--${boundary}\r\nContent-Type: application/json\r\n\r\n${buildBackupPayload()}\r\n` +
-          `--${boundary}--`;
-
-        const uploadUrl = existingFile
-          ? `https://www.googleapis.com/upload/drive/v3/files/${existingFile.id}?uploadType=multipart`
-          : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
-
-        const uploadRes = await fetch(uploadUrl, {
-          method: existingFile ? 'PATCH' : 'POST',
-          headers: {
-            Authorization: `Bearer ${googleAccessToken}`,
-            'Content-Type': `multipart/related; boundary=${boundary}`
-          },
-          body
-        });
-
-        if (uploadRes.ok) {
-          appStore.lastCloudSync = Date.now();
-          persistStore(false);
-          updateSyncPill('synced');
-          document.getElementById('gdriveLastSyncText').textContent = 'Last cloud sync: ' + new Date(appStore.lastCloudSync).toLocaleString();
-          if (!silent) showToast('Synced to Google Drive successfully!', 'success');
-        } else {
-          updateSyncPill('error');
-          if (!silent) showToast('Drive sync failed. Please Sign In again.', 'error');
-        }
+        const fileId = gdriveFileId || await findCanonicalDriveFile();
+        appStore.updatedAt = Date.now();
+        await uploadDriveFile(fileId);
+        appStore.lastCloudSync = Date.now();
+        await dbSet('masterStore', appStore);
+        updateSyncPill('synced');
+        if (!silent) showToast('Verified sync to Google Drive!', 'success');
       } catch (e) {
         updateSyncPill('error');
-        if (!silent) showToast('Network error during Drive sync.', 'error');
+        if (!silent) showToast(e.message, 'error');
+      } finally {
+        isSyncingNow = false;
       }
     }
 
     async function manualGDrivePull() {
       if (!googleAccessToken) {
-        showToast('Tap "Sign in with Google" first.', 'info');
+        connectGoogleDrive();
         return;
       }
+      if (isSyncingNow) return;
+      isSyncingNow = true;
       try {
         updateSyncPill('syncing');
-        const searchRes = await fetch(
-          "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=name='practise_king_backup.json'",
-          { headers: { Authorization: `Bearer ${googleAccessToken}` } }
-        );
-        const searchData = await searchRes.json();
-        const existingFile = searchData.files && searchData.files[0];
-        if (!existingFile) {
+        const fileId = gdriveFileId || await findCanonicalDriveFile();
+        if (!fileId) {
           showToast('No backup found on Google Drive yet.', 'info');
           updateSyncPill('synced');
           return;
         }
-        const fileRes = await fetch(
-          `https://www.googleapis.com/drive/v3/files/${existingFile.id}?alt=media`,
-          { headers: { Authorization: `Bearer ${googleAccessToken}` } }
-        );
-        const parsed = await fileRes.json();
+        const parsed = await downloadDriveFile(fileId);
         const incoming = parsed.data || parsed;
         if (incoming && incoming.folders && incoming.banks) {
-          appStore = { ...appStore, ...incoming };
-          persistStore(false);
+          applyRestoredBackupData(incoming);
+          appStore.lastCloudSync = Date.now();
+          await dbSet('masterStore', appStore);
           updateSyncPill('synced');
           closeBackupSyncModal();
           goHome();
           showToast('Restored latest progress from Google Drive!', 'success');
+        } else {
+          updateSyncPill('error');
+          showToast('Cloud backup format was invalid.', 'error');
         }
       } catch (e) {
         updateSyncPill('error');
-        showToast('Failed to restore from Google Drive.', 'error');
+        showToast(e.message, 'error');
+      } finally {
+        isSyncingNow = false;
       }
     }
 
     function updateSyncPill(status = 'idle') {
       const dot = document.getElementById('syncStatusDot');
       const label = document.getElementById('syncStatusLabel');
+      const badge = document.getElementById('gdriveBadge');
+      const lastText = document.getElementById('gdriveLastSyncText');
+
+      if (lastText && appStore.lastCloudSync) {
+        lastText.textContent = 'Last verified cloud sync: ' + new Date(appStore.lastCloudSync).toLocaleString();
+      }
+
+      if (badge) {
+        if (status === 'syncing' || status === 'pending') {
+          badge.textContent = 'Syncing...';
+          badge.className = 'px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-[10px] font-bold';
+        } else if (status === 'synced' || googleAccessToken) {
+          badge.textContent = 'Signed In & Synced';
+          badge.className = 'px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold';
+        } else if (status === 'error') {
+          badge.textContent = 'Sync Failed';
+          badge.className = 'px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold';
+        } else {
+          badge.textContent = 'Signed Out';
+          badge.className = 'px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-bold';
+        }
+      }
+
       if (!dot || !label) return;
       if (status === 'syncing') {
         dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-ping';
