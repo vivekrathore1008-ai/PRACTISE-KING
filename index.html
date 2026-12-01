@@ -699,6 +699,43 @@
         <button type="button" onclick="closeBackupSyncModal()" class="text-slate-400 hover:text-slate-700 dark:hover:text-white">✕</button>
       </div>
 
+      <!-- Option 0: Permanent 24/7 Auto-Sync via Private Google Apps Script (Never Logs Out) -->
+      <div class="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-3">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold text-slate-900 dark:text-white">★ Permanent 24/7 Auto-Sync (Never Logs Out)</span>
+          <span id="appsScriptBadge" class="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-bold">Not Set</span>
+        </div>
+        <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+          Paste your private Google Apps Script Web App URL once. It saves every <strong>3 seconds</strong> automatically across phone & laptop with <strong>zero 1-hour expiry</strong>.
+        </p>
+        <div class="space-y-2">
+          <input id="appsScriptUrlInput" type="url" placeholder="https://script.google.com/macros/s/.../exec" class="w-full text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-2 text-slate-900 dark:text-white" />
+          <div class="flex gap-1.5">
+            <input id="appsScriptSecretInput" type="text" placeholder="Optional Sync PIN / Secret Key (e.g. vivek2027)" class="flex-1 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-white" />
+            <button type="button" onclick="saveAppsScriptConfig()" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0">Connect 24/7</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <button type="button" onclick="manualAppsScriptPush()" class="py-2 px-2.5 rounded-lg bg-tb-blue hover:bg-tb-blueDark text-white text-[11px] font-bold transition">
+            ↑ Push Now
+          </button>
+          <button type="button" onclick="manualAppsScriptPull()" class="py-2 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition">
+            ↓ Pull Latest
+          </button>
+        </div>
+        <details class="text-[11px] text-slate-600 dark:text-slate-400 bg-white/80 dark:bg-slate-900/60 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700">
+          <summary class="cursor-pointer font-semibold text-emerald-700 dark:text-emerald-300">How to Get Your Free URL (1-Minute Setup)</summary>
+          <ol class="list-decimal pl-4 mt-2 space-y-1 leading-relaxed">
+            <li>Open <strong>script.google.com</strong> on your Google account → click <strong>New project</strong>.</li>
+            <li>Paste the 15-line sync script (tap <strong>Copy Script</strong> below).</li>
+            <li>Click <strong>Deploy → New deployment → Web app</strong>, set <em>Execute as: Me</em> and <em>Who has access: Anyone</em>, then copy the Web App URL here.</li>
+          </ol>
+          <button type="button" onclick="copyAppsScriptSnippet()" class="mt-2 w-full py-1.5 rounded-lg bg-slate-800 dark:bg-slate-700 text-white text-[11px] font-bold">
+            📋 Copy Google Apps Script Code
+          </button>
+        </details>
+      </div>
+
       <!-- Option A: Sign in with Google (Auto + Manual Cloud Sync) -->
       <div class="p-4 rounded-xl bg-sky-50/60 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-800/60 space-y-3">
         <div class="flex items-center justify-between">
@@ -3602,6 +3639,8 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
       darkMode: false,
       fontSize: 16,
       gdriveClientId: '',
+      appsScriptUrl: '',
+      appsScriptSecret: '',
       lastCloudSync: null,
       updatedAt: 0,
       folders: [
@@ -3686,7 +3725,11 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
         applyTheme();
         if (currentView === 'home') renderHome();
       }
-      trySilentGoogleReconnect();
+      if (appStore.appsScriptUrl) {
+        smartReconcileAppsScript(false);
+      } else {
+        trySilentGoogleReconnect();
+      }
     }
 
     // =========================================================================
@@ -5188,12 +5231,201 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
     let gdriveFileId = null;
     let isSyncingNow = false;
 
+    const APPS_SCRIPT_CODE = `const FILE_NAME = 'practise_king_permanent_sync.json';
+const SECRET_PIN = ''; // Optional: set same PIN as in Practise King
+
+function getOrCreateFile() {
+  const files = DriveApp.getFilesByName(FILE_NAME);
+  if (files.hasNext()) return files.next();
+  return DriveApp.createFile(FILE_NAME, '{}', MimeType.PLAIN_TEXT);
+}
+
+function doGet(e) {
+  if (SECRET_PIN && (!e.parameter || e.parameter.pin !== SECRET_PIN)) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Invalid PIN' })).setMimeType(ContentService.MimeType.JSON);
+  }
+  const content = getOrCreateFile().getBlob().getDataAsString();
+  return ContentService.createTextOutput(content || '{}').setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  const body = JSON.parse(e.postData.contents || '{}');
+  if (SECRET_PIN && body.pin !== SECRET_PIN) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Invalid PIN' })).setMimeType(ContentService.MimeType.JSON);
+  }
+  const payloadStr = JSON.stringify(body.payload || body);
+  getOrCreateFile().setContent(payloadStr);
+  return ContentService.createTextOutput(JSON.stringify({ ok: true, savedAt: Date.now() })).setMimeType(ContentService.MimeType.JSON);
+}`;
+
+    function copyAppsScriptSnippet() {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(APPS_SCRIPT_CODE).then(() => {
+          showToast('Google Apps Script copied! Paste it at script.google.com.', 'success');
+        }).catch(() => fallbackCopyText(APPS_SCRIPT_CODE));
+      } else {
+        fallbackCopyText(APPS_SCRIPT_CODE);
+      }
+    }
+
+    function fallbackCopyText(txt) {
+      const ta = document.createElement('textarea');
+      ta.value = txt;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); showToast('Google Apps Script copied!', 'success'); } catch (e) {}
+      document.body.removeChild(ta);
+    }
+
+    async function saveAppsScriptConfig() {
+      const url = (document.getElementById('appsScriptUrlInput')?.value || '').trim();
+      const pin = (document.getElementById('appsScriptSecretInput')?.value || '').trim();
+      if (!url || !url.startsWith('https://script.google.com/')) {
+        showToast('Please paste a valid https://script.google.com/.../exec URL.', 'error');
+        return;
+      }
+      appStore.appsScriptUrl = url;
+      appStore.appsScriptSecret = pin;
+      persistStore(false);
+      updateSyncPill('syncing');
+      showToast('Connecting 24/7 sync & reconciling devices...', 'info');
+      await smartReconcileAppsScript(true);
+    }
+
+    async function smartReconcileAppsScript(notifyUser = false) {
+      const url = (appStore.appsScriptUrl || '').trim();
+      if (!url || !navigator.onLine || isSyncingNow) return;
+      isSyncingNow = true;
+      updateSyncPill('syncing');
+
+      try {
+        const pinParam = appStore.appsScriptSecret ? `?pin=${encodeURIComponent(appStore.appsScriptSecret)}` : '';
+        const getRes = await fetch(url + pinParam, { method: 'GET' });
+        if (!getRes.ok) throw new Error(`Sync GET failed (${getRes.status})`);
+        const parsed = await getRes.json();
+        if (parsed && parsed.ok === false) throw new Error(parsed.error || 'Sync rejected');
+
+        const incoming = parsed.data || parsed;
+        const cloudTime = Number(parsed.updatedAt || incoming.updatedAt || incoming.lastCloudSync || 0);
+        const localTime = Number(appStore.updatedAt || 0);
+
+        if (incoming && incoming.folders && incoming.banks && cloudTime > localTime) {
+          applyRestoredBackupData(incoming);
+          appStore.lastCloudSync = Date.now();
+          await dbSet('masterStore', appStore);
+          updateSyncPill('synced');
+          if (notifyUser) showToast('24/7 Sync Active: Pulled latest progress from cloud!', 'success');
+          return;
+        }
+
+        await pushToAppsScriptEndpoint();
+        appStore.lastCloudSync = Date.now();
+        await dbSet('masterStore', appStore);
+        updateSyncPill('synced');
+        if (notifyUser) showToast('24/7 Sync Active: All data backed up to Google Drive!', 'success');
+      } catch (e) {
+        updateSyncPill('error');
+        if (notifyUser) showToast(e.message, 'error');
+      } finally {
+        isSyncingNow = false;
+      }
+    }
+
+    async function pushToAppsScriptEndpoint() {
+      const url = (appStore.appsScriptUrl || '').trim();
+      if (!url) return;
+      const bodyObj = {
+        pin: appStore.appsScriptSecret || '',
+        payload: JSON.parse(buildBackupPayload())
+      };
+      // Use text/plain to avoid CORS preflight on Google Apps Script Web Apps
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(bodyObj)
+      });
+      if (!res.ok) throw new Error(`Sync POST failed (${res.status})`);
+      const data = await res.json();
+      if (data && data.ok === false) throw new Error(data.error || 'Sync PIN mismatch');
+    }
+
+    async function manualAppsScriptPush(silent = false) {
+      if (!appStore.appsScriptUrl) {
+        if (!silent) showToast('Paste your Google Apps Script URL first.', 'error');
+        return;
+      }
+      if (isSyncingNow || !navigator.onLine) return;
+      isSyncingNow = true;
+      try {
+        updateSyncPill('syncing');
+        appStore.updatedAt = Date.now();
+        await pushToAppsScriptEndpoint();
+        appStore.lastCloudSync = Date.now();
+        await dbSet('masterStore', appStore);
+        updateSyncPill('synced');
+        if (!silent) showToast('24/7 Backup pushed to Google Drive!', 'success');
+      } catch (e) {
+        updateSyncPill('error');
+        if (!silent) showToast(e.message, 'error');
+      } finally {
+        isSyncingNow = false;
+      }
+    }
+
+    async function manualAppsScriptPull() {
+      if (!appStore.appsScriptUrl) {
+        showToast('Paste your Google Apps Script URL first.', 'error');
+        return;
+      }
+      if (isSyncingNow) return;
+      isSyncingNow = true;
+      try {
+        updateSyncPill('syncing');
+        const pinParam = appStore.appsScriptSecret ? `?pin=${encodeURIComponent(appStore.appsScriptSecret)}` : '';
+        const res = await fetch(appStore.appsScriptUrl + pinParam, { method: 'GET' });
+        if (!res.ok) throw new Error(`Pull failed (${res.status})`);
+        const parsed = await res.json();
+        if (parsed && parsed.ok === false) throw new Error(parsed.error || 'Invalid Sync PIN');
+        const incoming = parsed.data || parsed;
+        if (incoming && incoming.folders && incoming.banks) {
+          applyRestoredBackupData(incoming);
+          appStore.lastCloudSync = Date.now();
+          await dbSet('masterStore', appStore);
+          updateSyncPill('synced');
+          closeBackupSyncModal();
+          goHome();
+          showToast('Restored latest data from 24/7 Cloud Sync!', 'success');
+        } else {
+          updateSyncPill('synced');
+          showToast('Cloud file is currently empty. Push from your main device first.', 'info');
+        }
+      } catch (e) {
+        updateSyncPill('error');
+        showToast(e.message, 'error');
+      } finally {
+        isSyncingNow = false;
+      }
+    }
+
+    // Re-check cloud whenever returning to the app tab/window on phone or laptop
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && appStore.appsScriptUrl) {
+        smartReconcileAppsScript(false);
+      }
+    });
+
     function openBackupSyncModal() {
+      const asUrlEl = document.getElementById('appsScriptUrlInput');
+      const asPinEl = document.getElementById('appsScriptSecretInput');
+      if (asUrlEl) asUrlEl.value = appStore.appsScriptUrl || '';
+      if (asPinEl) asPinEl.value = appStore.appsScriptSecret || '';
       document.getElementById('gdriveClientIdInput').value = appStore.gdriveClientId || '';
       if (appStore.lastCloudSync) {
         document.getElementById('gdriveLastSyncText').textContent = 'Last verified cloud sync: ' + new Date(appStore.lastCloudSync).toLocaleString();
       }
-      updateSyncPill(googleAccessToken ? 'synced' : 'idle');
+      updateSyncPill((appStore.appsScriptUrl || googleAccessToken) ? 'synced' : 'idle');
       const modal = document.getElementById('backupSyncModal');
       modal.classList.remove('hidden');
       modal.classList.add('flex');
@@ -5477,7 +5709,16 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
     }
 
     function scheduleAutoSync() {
-      if (!googleAccessToken || !navigator.onLine) return;
+      if (!navigator.onLine) return;
+      if (appStore.appsScriptUrl) {
+        updateSyncPill('pending');
+        if (autoSyncTimeout) clearTimeout(autoSyncTimeout);
+        autoSyncTimeout = setTimeout(() => {
+          manualAppsScriptPush(true);
+        }, 3000);
+        return;
+      }
+      if (!googleAccessToken) return;
       updateSyncPill('pending');
       if (autoSyncTimeout) clearTimeout(autoSyncTimeout);
       autoSyncTimeout = setTimeout(() => {
@@ -5556,6 +5797,20 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
         lastText.textContent = 'Last verified cloud sync: ' + new Date(appStore.lastCloudSync).toLocaleString();
       }
 
+      const asBadge = document.getElementById('appsScriptBadge');
+      const isPermanentConnected = Boolean((appStore.appsScriptUrl || '').trim());
+      if (asBadge) {
+        if (isPermanentConnected) {
+          asBadge.textContent = status === 'error' ? 'Sync Error' : '24/7 Active';
+          asBadge.className = status === 'error'
+            ? 'px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold'
+            : 'px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold';
+        } else {
+          asBadge.textContent = 'Not Set';
+          asBadge.className = 'px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-bold';
+        }
+      }
+
       if (badge) {
         if (status === 'syncing' || status === 'pending') {
           badge.textContent = 'Syncing...';
@@ -5573,21 +5828,22 @@ Statement 1 is incorrect: Right to property under Article 300A is available to a
       }
 
       if (!dot || !label) return;
+      const isConnected = isPermanentConnected || Boolean(googleAccessToken);
       if (status === 'syncing') {
         dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-ping';
         label.textContent = 'Syncing...';
       } else if (status === 'synced') {
         dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
-        label.textContent = 'Synced';
+        label.textContent = isPermanentConnected ? '24/7 Sync' : 'Synced';
       } else if (status === 'pending') {
         dot.className = 'w-2 h-2 rounded-full bg-amber-500';
-        label.textContent = 'Queued';
+        label.textContent = 'Saving...';
       } else if (status === 'error') {
         dot.className = 'w-2 h-2 rounded-full bg-rose-500';
         label.textContent = 'Sync Err';
       } else {
-        dot.className = googleAccessToken ? 'w-2 h-2 rounded-full bg-emerald-500' : 'w-2 h-2 rounded-full bg-slate-400';
-        label.textContent = googleAccessToken ? 'Synced' : 'Sign in';
+        dot.className = isConnected ? 'w-2 h-2 rounded-full bg-emerald-500' : 'w-2 h-2 rounded-full bg-slate-400';
+        label.textContent = isPermanentConnected ? '24/7 Sync' : (googleAccessToken ? 'Synced' : 'Sign in');
       }
     }
 
